@@ -59,6 +59,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import org.json.JSONArray
+import org.json.JSONException
+import org.json.JSONObject
 
 // ---------- Настройки ----------
 
@@ -187,6 +190,18 @@ fun checkJson(text: String): String? {
         "строка $line, столбец $col: ${e.message}"
     } catch (e: StackOverflowError) {
         "слишком глубокая вложенность"
+    }
+}
+
+
+/** Pretty-print/minify JSON objects and arrays without changing their data. */
+private fun transformJsonText(source: String, pretty: Boolean): String {
+    val trimmed = source.trim()
+    val indent = if (pretty) 2 else 0
+    return when {
+        trimmed.startsWith("{") -> JSONObject(trimmed).toString(indent)
+        trimmed.startsWith("[") -> JSONArray(trimmed).toString(indent)
+        else -> throw JSONException("Ожидался JSON-объект или массив")
     }
 }
 
@@ -502,6 +517,48 @@ fun FileViewer(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 val tight = PaddingValues(horizontal = 10.dp)
+                if (isJson && loaded != null) {
+                    TextButton(
+                        onClick = {
+                            val source = if (editing) editText else loaded.text
+                            if (source.length > 2 * 1024 * 1024) {
+                                Toast.makeText(context, "JSON больше 2 МБ — форматирование отключено", Toast.LENGTH_LONG).show()
+                            } else {
+                                scope.launch {
+                                    try {
+                                        val transformed = withContext(Dispatchers.Default) {
+                                            transformJsonText(source, pretty = true)
+                                        }
+                                        editText = transformed
+                                        editing = true
+                                        Toast.makeText(context, "JSON отформатирован. Нажми «Сохранить».", Toast.LENGTH_SHORT).show()
+                                    } catch (e: Exception) {
+                                        Toast.makeText(context, "Ошибка JSON: ${e.message ?: "не удалось разобрать"}", Toast.LENGTH_LONG).show()
+                                    }
+                                }
+                            }
+                        },
+                        contentPadding = tight
+                    ) { Text("Формат") }
+                    if (editing) {
+                        TextButton(
+                            onClick = {
+                                scope.launch {
+                                    try {
+                                        val transformed = withContext(Dispatchers.Default) {
+                                            transformJsonText(editText, pretty = false)
+                                        }
+                                        editText = transformed
+                                        Toast.makeText(context, "JSON сжат. Нажми «Сохранить».", Toast.LENGTH_SHORT).show()
+                                    } catch (e: Exception) {
+                                        Toast.makeText(context, "Ошибка JSON: ${e.message ?: "не удалось разобрать"}", Toast.LENGTH_LONG).show()
+                                    }
+                                }
+                            },
+                            contentPadding = tight
+                        ) { Text("Сжать") }
+                    }
+                }
                 TextButton(
                     onClick = {
                         if (Prefs.fontSize > 8) { Prefs.fontSize -= 1; Prefs.save(context) }
