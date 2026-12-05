@@ -1,11 +1,13 @@
 package com.example.codefiles
 
 import android.content.Context
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.provider.OpenableColumns
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.core.content.FileProvider
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -68,6 +70,24 @@ private data class ApkClassInfo(
     val fieldCount: Int,
     val dexName: String
 )
+private data class InstalledApp(val info: ApplicationInfo, val label: String)
+
+private fun getUserInstalledApps(context: Context): List<InstalledApp> {
+    val excludedFlags = ApplicationInfo.FLAG_SYSTEM or ApplicationInfo.FLAG_UPDATED_SYSTEM_APP
+    return context.packageManager.getInstalledApplications(PackageManager.GET_META_DATA)
+        .asSequence()
+        .filter { app ->
+            (app.flags and excludedFlags) == 0 && app.sourceDir.isNotBlank()
+        }
+        .map { app ->
+            val label = try { app.loadLabel(context.packageManager).toString() }
+            catch (_: Exception) { app.packageName }
+            InstalledApp(app, label)
+        }
+        .sortedBy { it.label.lowercase() }
+        .toList()
+}
+
 private data class ApkReport(
     val apkPath: String,
     val fileName: String,
@@ -94,6 +114,15 @@ fun ApkAnalyzerScreen(onBack: () -> Unit) {
     var error by remember { mutableStateOf<String?>(null) }
     var search by remember { mutableStateOf("") }
     var selectedTab by remember { mutableIntStateOf(0) }
+    var showInstalled by remember { mutableStateOf(false) }
+    var installedApps by remember { mutableStateOf<List<InstalledApp>>(emptyList()) }
+    var installedSearch by remember { mutableStateOf("") }
+
+    LaunchedEffect(showInstalled) {
+        if (showInstalled) {
+            installedApps = withContext(Dispatchers.IO) { getUserInstalledApps(context) }
+        }
+    }
 
     val tabs = listOf("Обзор", "Файлы", "Классы", "Методы")
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
@@ -150,7 +179,19 @@ fun ApkAnalyzerScreen(onBack: () -> Unit) {
                 enabled = !busy
             ) {
                 Icon(Icons.Filled.FolderOpen, contentDescription = null)
-                Text("  Выбрать APK")
+                Text("  Выбрать APK из файлов")
+            }
+
+            Button(
+                onClick = {
+                    showInstalled = !showInstalled
+                    installedSearch = ""
+                },
+                modifier = Modifier.fillMaxWidth(),
+                enabled = !busy
+            ) {
+                Icon(Icons.Filled.Android, contentDescription = null)
+                Text(if (showInstalled) "  Скрыть установленные приложения" else "  Выбрать установленное приложение")
             }
 
             if (busy) {
@@ -162,7 +203,82 @@ fun ApkAnalyzerScreen(onBack: () -> Unit) {
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
 
             val data = report
-            if (data == null) {
+            if (showInstalled) {
+                OutlinedTextField(
+                    value = installedSearch,
+                    onValueChange = { installedSearch = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    label = { Text("Поиск приложения") },
+                    placeholder = { Text("Название или имя пакета") }
+                )
+                val q = installedSearch.trim().lowercase()
+                val filteredApps = remember(installedApps, q) {
+                    if (q.isBlank()) installedApps
+                    else installedApps.filter {
+                        it.label.lowercase().contains(q) || it.info.packageName.lowercase().contains(q)
+                    }
+                }
+                Text(
+                    "Найдено: ${filteredApps.size}. Системные приложения скрыты.",
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontSize = 12.sp
+                )
+                LazyColumn(modifier = Modifier.fillMaxSize()) {
+                    items(filteredApps, key = { it.info.packageName }) { app ->
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable(enabled = !busy) {
+                                    val source = File(app.info.sourceDir)
+                                    if (!source.isFile) {
+                                        error = "Не удалось получить APK установленного приложения."
+                                    } else {
+                                        busy = true
+                                        busyText = "Копирование ${app.label}…"
+                                        error = null
+                                        showInstalled = false
+                                        val previousPath = report?.apkPath
+                                        report = null
+                                        search = ""
+                                        selectedTab = 0
+                                        scope.launch {
+                                            try {
+                                                val uri = FileProvider.getUriForFile(
+                                                    context,
+                                                    context.packageName + ".files",
+                                                    source
+                                                )
+                                                val result = withContext(Dispatchers.IO) {
+                                                    inspectApk(context, uri) { progress -> busyText = progress }
+                                                }
+                                                report = result
+                                                if (previousPath != null && previousPath != result.apkPath) {
+                                                    withContext(Dispatchers.IO) { File(previousPath).delete() }
+                                                }
+                                            } catch (e: Exception) {
+                                                error = e.message ?: "Не удалось прочитать APK приложения"
+                                            } finally {
+                                                busy = false
+                                                busyText = ""
+                                            }
+                                        }
+                                    }
+                                }
+                                .padding(vertical = 10.dp, horizontal = 4.dp)
+                        ) {
+                            Text(app.label, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            Text(
+                                app.info.packageName,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            } else if (data == null) {
                 if (!busy && error == null) {
                     Text(
                         "Выбери APK. Анализатор покажет сведения о приложении, структуру архива, DEX-классы и методы.",
