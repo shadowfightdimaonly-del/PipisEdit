@@ -117,6 +117,7 @@ fun ApkAnalyzerScreen(onBack: () -> Unit) {
     var showInstalled by remember { mutableStateOf(false) }
     var installedApps by remember { mutableStateOf<List<InstalledApp>>(emptyList()) }
     var installedSearch by remember { mutableStateOf("") }
+    var workspacePath by remember { mutableStateOf<String?>(null) }
 
     LaunchedEffect(showInstalled) {
         if (showInstalled) {
@@ -151,6 +152,11 @@ fun ApkAnalyzerScreen(onBack: () -> Unit) {
                 }
             }
         }
+    }
+
+    if (workspacePath != null) {
+        ApkWorkspaceScreen(projectPath = workspacePath!!, onBack = { workspacePath = null })
+        return
     }
 
     Scaffold(
@@ -340,6 +346,32 @@ fun ApkAnalyzerScreen(onBack: () -> Unit) {
                                     }
                                 }
                             }
+                        }
+                        item {
+                            Button(
+                                onClick = {
+                                    busy = true
+                                    busyText = "Создание APK Workspace…"
+                                    error = null
+                                    scope.launch {
+                                        try {
+                                            val project = withContext(Dispatchers.IO) {
+                                                createApkWorkspace(context, data.apkPath, data.fileName) { progress ->
+                                                    busyText = progress
+                                                }
+                                            }
+                                            workspacePath = project.absolutePath
+                                        } catch (e: Exception) {
+                                            error = e.message ?: "Не удалось создать рабочий проект."
+                                        } finally {
+                                            busy = false
+                                            busyText = ""
+                                        }
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                enabled = !busy
+                            ) { Text("Создать APK Workspace") }
                         }
                         if (data.dexNames.isNotEmpty()) {
                             item {
