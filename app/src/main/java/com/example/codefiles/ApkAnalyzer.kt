@@ -1,9 +1,13 @@
 package com.example.codefiles
 
+import android.content.Context
+import android.content.pm.PackageManager
 import android.net.Uri
+import android.provider.OpenableColumns
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -12,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Android
@@ -23,7 +28,10 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.ScrollableTabRow
+import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.*
@@ -40,23 +48,39 @@ import org.jf.baksmali.Baksmali
 import org.jf.baksmali.BaksmaliOptions
 import org.jf.dexlib2.Opcodes
 import org.jf.dexlib2.dexbacked.DexBackedDexFile
-import java.io.File
-import java.io.FileInputStream
 import java.io.BufferedInputStream
+import java.io.File
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 
+private const val MAX_APK_BYTES = 512L * 1024L * 1024L
+private const val MAX_DEX_BYTES = 96L * 1024L * 1024L
+private const val MAX_TOTAL_DEX_BYTES = 192L * 1024L * 1024L
+private const val MAX_ARCHIVE_ENTRIES = 20_000
+private const val MAX_CLASSES_TO_KEEP = 10_000
+private const val MAX_METHODS_TO_KEEP = 10_000
+
 private data class ApkEntryInfo(val name: String, val size: Long, val kind: String)
+private data class ApkClassInfo(
+    val name: String,
+    val methodCount: Int,
+    val fieldCount: Int,
+    val dexName: String
+)
 private data class ApkReport(
+    val apkPath: String,
     val fileName: String,
     val totalSize: Long,
     val entries: List<ApkEntryInfo>,
     val dexNames: List<String>,
-    val classNames: List<String>,
+    val classes: List<ApkClassInfo>,
     val methodSummaries: List<String>,
+    val totalClassCount: Long,
+    val totalMethodCount: Long,
     val packageInfo: String,
-    val manifestNote: String
+    val manifestNote: String,
+    val warnings: List<String>
 )
 
 @OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
@@ -68,19 +92,33 @@ fun ApkAnalyzerScreen(onBack: () -> Unit) {
     var busy by remember { mutableStateOf(false) }
     var busyText by remember { mutableStateOf("") }
     var error by remember { mutableStateOf<String?>(null) }
+    var search by remember { mutableStateOf("") }
+    var selectedTab by remember { mutableIntStateOf(0) }
 
+    val tabs = listOf("Обзор", "Файлы", "Классы", "Методы")
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) {
             busy = true
+            busyText = "Копирование APK…"
             error = null
+            val previousPath = report?.apkPath
             report = null
+            search = ""
+            selectedTab = 0
             scope.launch {
                 try {
-                    report = withContext(Dispatchers.IO) { inspectApk(context, uri) }
+                    val result = withContext(Dispatchers.IO) {
+                        inspectApk(context, uri) { progress -> busyText = progress }
+                    }
+                    report = result
+                    if (previousPath != null && previousPath != result.apkPath) {
+                        withContext(Dispatchers.IO) { File(previousPath).delete() }
+                    }
                 } catch (e: Exception) {
                     error = e.message ?: "Не удалось прочитать APK"
                 } finally {
                     busy = false
+                    busyText = ""
                 }
             }
         }
@@ -102,10 +140,12 @@ fun ApkAnalyzerScreen(onBack: () -> Unit) {
     ) { padding ->
         Column(
             modifier = Modifier.fillMaxSize().padding(padding).padding(horizontal = 14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Button(
-                onClick = { picker.launch(arrayOf("application/vnd.android.package-archive", "application/zip", "*/*")) },
+                onClick = {
+                    picker.launch(arrayOf("application/vnd.android.package-archive", "application/zip", "*/*"))
+                },
                 modifier = Modifier.fillMaxWidth(),
                 enabled = !busy
             ) {
@@ -116,189 +156,396 @@ fun ApkAnalyzerScreen(onBack: () -> Unit) {
             if (busy) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     CircularProgressIndicator(color = Purple)
-                    Text("  Анализируем архив…", color = PurpleLight)
+                    Text("  ${busyText.ifBlank { "Анализируем архив…" }}", color = PurpleLight)
                 }
             }
             error?.let { Text(it, color = MaterialTheme.colorScheme.error) }
 
             val data = report
-            if (data != null) {
-                Card(colors = CardDefaults.cardColors(containerColor = PurpleDark)) {
-                    Column(Modifier.padding(12.dp)) {
-                        Text(data.fileName, style = MaterialTheme.typography.titleMedium)
-                        Text("Размер: ${formatSize(data.totalSize)}")
-                        Text("Файлов внутри: ${data.entries.size}")
-                        Text("DEX-файлов: ${data.dexNames.size}")
-                        Text("Найдено классов (показано до 500): ${data.classNames.size}")
-                        Text(data.packageInfo, style = MaterialTheme.typography.bodySmall)
-                        Text(data.manifestNote, style = MaterialTheme.typography.bodySmall)
-                    }
-                }
-                if (data.dexNames.isNotEmpty()) {
-                    Button(
-                        onClick = {
-                            busy = true
-                            busyText = "Дизассемблирование DEX…"
-                            scope.launch {
-                                try {
-                                    val output = withContext(Dispatchers.IO) { disassembleApk(context, data) }
-                                    Toast.makeText(context, "Smali-архив создан: ${output.name}", Toast.LENGTH_LONG).show()
-                                    openWithSystem(context, output)
-                                } catch (e: Exception) {
-                                    error = e.message ?: "Ошибка дизассемблирования"
-                                } finally {
-                                    busy = false
-                                    busyText = ""
-                                }
-                            }
-                        },
-                        modifier = Modifier.fillMaxWidth(),
-                        enabled = !busy
-                    ) { Text("Дизассемблировать DEX в Smali") }
+            if (data == null) {
+                if (!busy && error == null) {
                     Text(
-                        "Smali — читаемое представление байткода. Это не восстановленные исходники Kotlin/Java.",
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        fontSize = 12.sp
+                        "Выбери APK. Анализатор покажет сведения о приложении, структуру архива, DEX-классы и методы.",
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                if (data.classNames.isNotEmpty()) {
-                    Text("Классы DEX", style = MaterialTheme.typography.titleMedium, color = PurpleLight)
-                    data.classNames.take(100).forEach { name -> Text(name, fontSize = 12.sp, color = PurpleLight) }
-                    if (data.methodSummaries.isNotEmpty()) {
-                        Text("Методы (первые 200)", style = MaterialTheme.typography.titleMedium, color = PurpleLight)
-                        data.methodSummaries.take(200).forEach { name -> Text(name, fontSize = 11.sp) }
+            } else {
+                ScrollableTabRow(
+                    selectedTabIndex = selectedTab,
+                    edgePadding = 0.dp,
+                    containerColor = androidx.compose.ui.graphics.Color.Black,
+                    contentColor = PurpleLight
+                ) {
+                    tabs.forEachIndexed { index, title ->
+                        Tab(
+                            selected = selectedTab == index,
+                            onClick = { selectedTab = index },
+                            text = { Text(title) }
+                        )
                     }
                 }
-                Text("Содержимое APK", style = MaterialTheme.typography.titleMedium, color = PurpleLight)
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    items(data.entries, key = { it.name }) { entry ->
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Icon(Icons.Filled.Android, contentDescription = null, tint = Purple)
-                            Column(Modifier.weight(1f).padding(start = 8.dp)) {
-                                Text(entry.name, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                Text(entry.kind, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+
+                if (selectedTab != 0) {
+                    OutlinedTextField(
+                        value = search,
+                        onValueChange = { search = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        singleLine = true,
+                        label = { Text("Поиск") },
+                        placeholder = { Text("Имя файла, класса или метода") }
+                    )
+                }
+
+                when (selectedTab) {
+                    0 -> LazyColumn(
+                        modifier = Modifier.fillMaxSize(),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        item {
+                            Card(colors = CardDefaults.cardColors(containerColor = PurpleDark)) {
+                                Column(Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text(data.fileName, style = MaterialTheme.typography.titleMedium)
+                                    Text("Размер APK: ${formatSize(data.totalSize)}")
+                                    Text("Файлов в архиве: ${data.entries.size}")
+                                    Text("DEX-файлов: ${data.dexNames.size}")
+                                    Text("Классов найдено: ${data.totalClassCount}")
+                                    Text("Методов найдено: ${data.totalMethodCount}")
+                                    Text(data.packageInfo, style = MaterialTheme.typography.bodySmall)
+                                    Text(data.manifestNote, style = MaterialTheme.typography.bodySmall)
+                                }
                             }
-                            Text(formatSize(entry.size), style = MaterialTheme.typography.bodySmall)
+                        }
+                        if (data.warnings.isNotEmpty()) {
+                            item {
+                                Card(colors = CardDefaults.cardColors(containerColor = PurpleDark)) {
+                                    Column(Modifier.padding(12.dp)) {
+                                        Text("Предупреждения", color = PurpleLight, style = MaterialTheme.typography.titleSmall)
+                                        data.warnings.forEach { Text("• $it", style = MaterialTheme.typography.bodySmall) }
+                                    }
+                                }
+                            }
+                        }
+                        if (data.dexNames.isNotEmpty()) {
+                            item {
+                                Button(
+                                    onClick = {
+                                        busy = true
+                                        busyText = "Дизассемблирование DEX…"
+                                        scope.launch {
+                                            try {
+                                                val output = withContext(Dispatchers.IO) { disassembleApk(data) }
+                                                Toast.makeText(context, "Smali-архив создан: ${output.name}", Toast.LENGTH_LONG).show()
+                                                openWithSystem(context, output)
+                                            } catch (e: Exception) {
+                                                error = e.message ?: "Ошибка дизассемблирования"
+                                            } finally {
+                                                busy = false
+                                                busyText = ""
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    enabled = !busy
+                                ) { Text("Дизассемблировать DEX в Smali") }
+                            }
+                            item {
+                                Text(
+                                    "Smali — представление байткода, а не восстановленный исходный код Kotlin или Java.",
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    fontSize = 12.sp
+                                )
+                            }
+                        }
+                        item {
+                            Text(
+                                "Для просмотра подробностей открой вкладки «Файлы», «Классы» или «Методы».",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+
+                    1 -> {
+                        val query = search.trim().lowercase()
+                        val filtered = remember(data.entries, query) {
+                            if (query.isBlank()) data.entries
+                            else data.entries.filter { it.name.lowercase().contains(query) || it.kind.lowercase().contains(query) }
+                        }
+                        LazyColumn(modifier = Modifier.fillMaxSize()) {
+                            item {
+                                Text("Показано ${filtered.size} из ${data.entries.size}", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            items(filtered, key = { it.name }) { entry ->
+                                Row(
+                                    Modifier.fillMaxWidth().padding(vertical = 5.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(Icons.Filled.Android, contentDescription = null, tint = Purple)
+                                    Column(Modifier.weight(1f).padding(start = 8.dp)) {
+                                        Text(entry.name, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                                        Text(entry.kind, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    Text(formatSize(entry.size), style = MaterialTheme.typography.bodySmall)
+                                }
+                            }
+                        }
+                    }
+
+                    2 -> {
+                        val query = search.trim().lowercase()
+                        val filtered = remember(data.classes, query) {
+                            if (query.isBlank()) data.classes
+                            else data.classes.filter { it.name.lowercase().contains(query) || it.dexName.lowercase().contains(query) }
+                        }
+                        LazyColumn(modifier = Modifier.fillMaxSize()) {
+                            item {
+                                Text(
+                                    "Показано ${filtered.size} из ${data.totalClassCount}. Список ограничен первыми ${MAX_CLASSES_TO_KEEP}.",
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            items(filtered, key = { "${it.dexName}:${it.name}" }) { clazz ->
+                                Column(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
+                                    Text(clazz.name, color = PurpleLight, fontSize = 13.sp)
+                                    Text(
+                                        "${clazz.dexName} • методов: ${clazz.methodCount} • полей: ${clazz.fieldCount}",
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        fontSize = 11.sp
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    else -> {
+                        val query = search.trim().lowercase()
+                        val filtered = remember(data.methodSummaries, query) {
+                            if (query.isBlank()) data.methodSummaries
+                            else data.methodSummaries.filter { it.lowercase().contains(query) }
+                        }
+                        LazyColumn(modifier = Modifier.fillMaxSize()) {
+                            item {
+                                Text(
+                                    "Показано ${filtered.size} из ${data.totalMethodCount}. Список ограничен первыми ${MAX_METHODS_TO_KEEP}.",
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            itemsIndexed(filtered, key = { index, method -> "$index:$method" }) { _, method ->
+                                Text(method, fontSize = 12.sp, modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp))
+                            }
                         }
                     }
                 }
-            } else if (!busy && error == null) {
-                Text(
-                    "Выбери APK. Анализатор покажет структуру архива, ресурсы, библиотеки и DEX-классы.",
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
             }
         }
     }
 }
 
-private fun inspectApk(context: android.content.Context, uri: Uri): ApkReport {
-    val temp = File(context.cacheDir, "selected-analysis.apk")
-    context.contentResolver.openInputStream(uri).use { input ->
-        requireNotNull(input) { "Не удалось открыть выбранный файл" }
-        temp.outputStream().buffered().use { output ->
-            val buffer = ByteArray(64 * 1024)
-            while (true) {
-                val read = input.read(buffer)
-                if (read < 0) break
-                output.write(buffer, 0, read)
+private fun inspectApk(
+    context: Context,
+    uri: Uri,
+    onProgress: (String) -> Unit
+): ApkReport {
+    val displayName = queryDisplayName(context, uri)
+    val temp = File.createTempFile("pipisedit-analysis-", ".apk", context.cacheDir)
+    try {
+        onProgress("Копирование APK…")
+        context.contentResolver.openInputStream(uri).use { nullableInput ->
+            val input = requireNotNull(nullableInput) { "Не удалось открыть выбранный файл" }
+            temp.outputStream().buffered().use { output ->
+                val buffer = ByteArray(64 * 1024)
+                var total = 0L
+                while (true) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    total += read
+                    require(total <= MAX_APK_BYTES) {
+                        "APK больше 512 МБ. Анализ остановлен, чтобы не заполнить память телефона."
+                    }
+                    output.write(buffer, 0, read)
+                }
             }
         }
-    }
+        require(temp.length() >= 4L) { "Выбранный файл пустой или слишком маленький" }
 
-    val entries = ArrayList<ApkEntryInfo>()
-    val dexNames = ArrayList<String>()
-    val classes = ArrayList<String>()
-    val methods = ArrayList<String>()
-    var packageInfo = "Информация о пакете недоступна"
-    var manifestNote = "AndroidManifest.xml: не найден"
-    ZipFile(temp).use { zip ->
-        val enumeration = zip.entries()
-        while (enumeration.hasMoreElements()) {
-            val entry = enumeration.nextElement()
-            val name = entry.name
-            val kind = when {
-                name == "AndroidManifest.xml" -> {
-                    manifestNote = "Манифест найден (обычно бинарный AXML)"
-                    "Манифест"
-                }
-                name.startsWith("res/") -> "Ресурс"
-                name.startsWith("lib/") -> "Нативная библиотека"
-                name.startsWith("assets/") -> "Assets"
-                name.matches(Regex("classes(\\d*)\\.dex")) -> {
-                    dexNames.add(name)
-                    "DEX / байткод"
-                }
-                else -> "Файл"
-            }
-            entries.add(ApkEntryInfo(name, entry.size.coerceAtLeast(0), kind))
-        }
+        val entries = ArrayList<ApkEntryInfo>()
+        val dexNames = ArrayList<String>()
+        val warnings = ArrayList<String>()
+        var manifestNote = "AndroidManifest.xml: не найден"
+        var totalDexBytes = 0L
 
-        dexNames.forEach { dexName ->
-            val dexEntry = zip.getEntry(dexName) ?: return@forEach
-            require(dexEntry.size <= 96L * 1024 * 1024) { "DEX-файл больше 96 МБ. Чтобы не перегружать телефон, анализ остановлен." }
-            val dexTemp = File(context.cacheDir, "inspect-${dexName.replace('/', '_')}")
-            zip.getInputStream(dexEntry).use { input ->
-                dexTemp.outputStream().buffered().use { output -> input.copyTo(output, 64 * 1024) }
+        onProgress("Чтение структуры APK…")
+        ZipFile(temp).use { zip ->
+            val totalEntries = zip.size()
+            if (totalEntries > MAX_ARCHIVE_ENTRIES) {
+                warnings.add("В архиве $totalEntries записей; показаны первые $MAX_ARCHIVE_ENTRIES.")
             }
-            BufferedInputStream(FileInputStream(dexTemp)).use { input ->
-                val dex = DexBackedDexFile.fromInputStream(Opcodes.getDefault(), input)
-                for (clazz in dex.classes) {
-                    val className = clazz.type.removePrefix("L").removeSuffix(";").replace('/', '.')
-                    if (classes.size < 500) classes.add(className)
-                    if (methods.size < 500) {
-                        for (method in clazz.methods) {
-                            if (methods.size >= 500) break
-                            methods.add("$className -> ${method.name}")
+            val enumeration = zip.entries()
+            var processed = 0
+            while (enumeration.hasMoreElements() && processed < MAX_ARCHIVE_ENTRIES) {
+                val entry = enumeration.nextElement()
+                processed++
+                val name = entry.name
+                val kind = when {
+                    name == "AndroidManifest.xml" -> {
+                        manifestNote = "AndroidManifest.xml найден. В APK он обычно хранится в бинарном AXML."
+                        "Манифест"
+                    }
+                    name.startsWith("res/") -> "Ресурс"
+                    name.startsWith("lib/") -> "Нативная библиотека"
+                    name.startsWith("assets/") -> "Assets"
+                    name.matches(Regex("classes(\\d*)\\.dex")) -> {
+                        dexNames.add(name)
+                        "DEX / байткод"
+                    }
+                    else -> "Файл"
+                }
+                entries.add(ApkEntryInfo(name, entry.size, kind))
+            }
+
+            val classes = ArrayList<ApkClassInfo>()
+            val methods = ArrayList<String>()
+            var totalClasses = 0L
+            var totalMethods = 0L
+
+            dexNames.forEachIndexed { dexIndex, dexName ->
+                onProgress("Анализ DEX ${dexIndex + 1}/${dexNames.size}…")
+                val dexEntry = zip.getEntry(dexName) ?: return@forEachIndexed
+                if (dexEntry.size < 0L || dexEntry.size > MAX_DEX_BYTES) {
+                    warnings.add("$dexName пропущен: размер неизвестен или превышает 96 МБ.")
+                    return@forEachIndexed
+                }
+                if (totalDexBytes + dexEntry.size > MAX_TOTAL_DEX_BYTES) {
+                    warnings.add("Дальнейший анализ DEX остановлен после лимита 192 МБ.")
+                    return@forEachIndexed
+                }
+                totalDexBytes += dexEntry.size
+                try {
+                    BufferedInputStream(zip.getInputStream(dexEntry)).use { input ->
+                        val dex = DexBackedDexFile.fromInputStream(Opcodes.getDefault(), input)
+                        for (clazz in dex.classes) {
+                            val className = clazz.type.removePrefix("L").removeSuffix(";").replace('/', '.')
+                            var classMethodCount = 0
+                            for (method in clazz.methods) {
+                                classMethodCount++
+                                totalMethods++
+                                if (methods.size < MAX_METHODS_TO_KEEP) {
+                                    methods.add("$className -> ${method.name}")
+                                }
+                            }
+                            totalClasses++
+                            if (classes.size < MAX_CLASSES_TO_KEEP) {
+                                classes.add(
+                                    ApkClassInfo(
+                                        name = className,
+                                        methodCount = classMethodCount,
+                                        fieldCount = clazz.fields.count(),
+                                        dexName = dexName
+                                    )
+                                )
+                            }
                         }
                     }
+                } catch (e: Exception) {
+                    warnings.add("Не удалось разобрать $dexName: ${e.message ?: "неизвестная ошибка"}.")
                 }
             }
-            dexTemp.delete()
+
+            val packageArchive = context.packageManager.getPackageArchiveInfo(
+                temp.absolutePath,
+                PackageManager.GET_PERMISSIONS
+            )
+            val packageInfo = if (packageArchive != null) {
+                val appInfo = packageArchive.applicationInfo
+                val appLabel = try {
+                    appInfo?.loadLabel(context.packageManager)?.toString()
+                } catch (_: Exception) {
+                    null
+                }
+                val requested = packageArchive.requestedPermissions?.joinToString(", ").orEmpty()
+                buildString {
+                    append("Приложение: ${appLabel?.takeIf { it.isNotBlank() } ?: "неизвестно"}\n")
+                    append("Пакет: ${packageArchive.packageName}\n")
+                    append("Версия: ${packageArchive.versionName ?: "не указана"}\n")
+                    append("Version code: ${packageArchive.longVersionCode}\n")
+                    append("Min SDK: ${appInfo?.minSdkVersion ?: "неизвестно"} • Target SDK: ${appInfo?.targetSdkVersion ?: "неизвестно"}\n")
+                    append("Разрешения: ${requested.ifBlank { "не указаны" }}")
+                }
+            } else {
+                warnings.add("Android PackageManager не смог прочитать сведения о приложении.")
+                "Информация о пакете недоступна"
+            }
+
+            if (dexNames.isEmpty()) warnings.add("DEX-файлы не найдены.")
+            if (classes.size < totalClasses) warnings.add("Список классов ограничен первыми $MAX_CLASSES_TO_KEEP.")
+            if (methods.size < totalMethods) warnings.add("Список методов ограничен первыми $MAX_METHODS_TO_KEEP.")
+
+            entries.sortBy { it.name }
+            return ApkReport(
+                apkPath = temp.absolutePath,
+                fileName = displayName,
+                totalSize = temp.length(),
+                entries = entries,
+                dexNames = dexNames,
+                classes = classes,
+                methodSummaries = methods,
+                totalClassCount = totalClasses,
+                totalMethodCount = totalMethods,
+                packageInfo = packageInfo,
+                manifestNote = manifestNote,
+                warnings = warnings
+            )
         }
+    } catch (e: Exception) {
+        temp.delete()
+        throw e
     }
-    val packageArchive = context.packageManager.getPackageArchiveInfo(temp.absolutePath, android.content.pm.PackageManager.GET_PERMISSIONS)
-    if (packageArchive != null) {
-        val requested = packageArchive.requestedPermissions?.joinToString(", ").orEmpty()
-        packageInfo = "Пакет: ${packageArchive.packageName}\nВерсия: ${packageArchive.versionName ?: "не указана"}\nРазрешения: ${requested.ifBlank { "не указаны" }}"
-    }
-    entries.sortBy { it.name }
-    return ApkReport(temp.name, temp.length(), entries, dexNames, classes, methods, packageInfo, manifestNote)
 }
 
-private fun disassembleApk(context: android.content.Context, report: ApkReport): File {
-    val apk = File(context.cacheDir, "selected-analysis.apk")
-    require(apk.exists()) { "Сначала выбери APK ещё раз" }
-    val outDir = File(context.cacheDir, "smali-output")
-    outDir.deleteRecursively()
-    outDir.mkdirs()
-
-    ZipFile(apk).use { zip ->
-        report.dexNames.forEachIndexed { index, name ->
-            val entry = zip.getEntry(name) ?: return@forEachIndexed
-            require(entry.size <= 96L * 1024 * 1024) { "DEX-файл больше 96 МБ. Дизассемблирование отменено для защиты памяти телефона." }
-            val dexFile = File(context.cacheDir, "disassemble-$index.dex")
-            zip.getInputStream(entry).use { input ->
-                dexFile.outputStream().buffered().use { output -> input.copyTo(output, 64 * 1024) }
-            }
-            BufferedInputStream(FileInputStream(dexFile)).use { input ->
-                val dex = DexBackedDexFile.fromInputStream(Opcodes.getDefault(), input)
-                val target = if (index == 0) outDir else File(outDir, "dex_$index").apply { mkdirs() }
-                Baksmali.disassembleDexFile(dex, target, 1, BaksmaliOptions())
-            }
-            dexFile.delete()
+private fun queryDisplayName(context: Context, uri: Uri): String {
+    val name = context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+        ?.use { cursor ->
+            if (cursor.moveToFirst()) {
+                val index = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (index >= 0) cursor.getString(index) else null
+            } else null
         }
-    }
+    return name?.takeIf { it.isNotBlank() } ?: uri.lastPathSegment?.substringAfterLast('/') ?: "selected.apk"
+}
 
-    val archive = File(context.cacheDir, "PipisEdit-smali.zip")
-    ZipOutputStream(archive.outputStream().buffered()).use { output ->
-        outDir.walkTopDown().filter { it.isFile }.forEach { file ->
-            val relative = file.relativeTo(outDir).invariantSeparatorsPath
-            output.putNextEntry(ZipEntry(relative))
-            file.inputStream().use { it.copyTo(output, 64 * 1024) }
-            output.closeEntry()
+private fun disassembleApk(report: ApkReport): File {
+    val apk = File(report.apkPath)
+    require(apk.exists()) { "Выбранный APK больше недоступен. Выбери его ещё раз." }
+    val outDir = File(apk.parentFile, "smali-output-${System.currentTimeMillis()}")
+    require(outDir.mkdirs()) { "Не удалось создать временную папку для Smali" }
+
+    try {
+        ZipFile(apk).use { zip ->
+            var totalDexBytes = 0L
+            report.dexNames.forEachIndexed { index, name ->
+                val entry = zip.getEntry(name) ?: return@forEachIndexed
+                require(entry.size in 0..MAX_DEX_BYTES) { "$name превышает лимит 96 МБ." }
+                totalDexBytes += entry.size
+                require(totalDexBytes <= MAX_TOTAL_DEX_BYTES) { "Общий размер DEX превышает лимит 192 МБ." }
+
+                BufferedInputStream(zip.getInputStream(entry)).use { input ->
+                    val dex = DexBackedDexFile.fromInputStream(Opcodes.getDefault(), input)
+                    val target = if (index == 0) outDir else File(outDir, "dex_${index + 1}").apply { mkdirs() }
+                    Baksmali.disassembleDexFile(dex, target, 1, BaksmaliOptions())
+                }
+            }
         }
+
+        val archive = File(apk.parentFile, "PipisEdit-smali-${System.currentTimeMillis()}.zip")
+        ZipOutputStream(archive.outputStream().buffered()).use { output ->
+            outDir.walkTopDown().filter { it.isFile }.forEach { file ->
+                val relative = file.relativeTo(outDir).invariantSeparatorsPath
+                output.putNextEntry(ZipEntry(relative))
+                file.inputStream().buffered().use { it.copyTo(output, 64 * 1024) }
+                output.closeEntry()
+            }
+        }
+        return archive
+    } finally {
+        outDir.deleteRecursively()
     }
-    outDir.deleteRecursively()
-    return archive
 }
