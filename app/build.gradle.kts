@@ -45,6 +45,7 @@ dependencies {
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.material3:material3")
     implementation("androidx.compose.material:material-icons-extended")
+    implementation("org.bouncycastle:bcprov-jdk18on:1.80")
     implementation("org.smali:dexlib2:2.5.2")
     implementation("org.smali:baksmali:2.5.2")
 }
