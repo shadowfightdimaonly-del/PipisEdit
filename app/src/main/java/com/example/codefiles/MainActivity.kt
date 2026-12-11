@@ -112,7 +112,7 @@ val AppColors = darkColorScheme(
     outline = Purple
 )
 
-val ARCHIVE_EXT = setOf("zip", "mcaddon", "mcpack", "mcworld", "mctemplate", "apk", "jar")
+val ARCHIVE_EXT = setOf("zip", "mcaddon", "mcpack", "mcworld", "mctemplate", "apk", "jar", "pipiscrypt")
 val IMAGE_EXT = setOf("png", "jpg", "jpeg", "webp", "gif", "bmp")
 
 val TEXT_EXT = setOf(
@@ -886,6 +886,7 @@ fun FileBrowser() {
                                             searchOn = false
                                             query = ""
                                         }
+                                        ext == "pipiscrypt" -> archive = e.file
                                         ext in ARCHIVE_EXT -> openWithSystem(context, e.file)
                                         ext in IMAGE_EXT -> image = e.file
                                         ext in TEXT_EXT || ext.isEmpty() -> opened = e.file
