@@ -2,7 +2,7 @@ name: Build APK
 
 on:
   push:
-    branches: [main, feature/hui-support]
+    branches: [main, feature/hui-support, feature/pipiscrypt-open]
   workflow_dispatch:
 
 jobs:
