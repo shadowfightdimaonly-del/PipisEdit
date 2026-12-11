@@ -73,7 +73,7 @@ object PipisCryptCrypto {
             try {
                 Argon2BytesGenerator().apply { init(params) }.generateBytes(password, key)
             } finally {
-                password.fill('\\u0000')
+                password.fill(0.toChar())
             }
         }
     }
