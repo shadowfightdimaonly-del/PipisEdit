@@ -116,7 +116,7 @@ val ARCHIVE_EXT = setOf("zip", "mcaddon", "mcpack", "mcworld", "mctemplate", "ap
 val IMAGE_EXT = setOf("png", "jpg", "jpeg", "webp", "gif", "bmp")
 
 val TEXT_EXT = setOf(
-    "txt", "md", "log", "csv", "json", "xml", "html", "htm", "css", "scss", "js", "ts",
+    "txt", "md", "hui", "log", "csv", "json", "xml", "html", "htm", "css", "scss", "js", "ts",
     "tsx", "jsx", "kt", "kts", "java", "py", "sh", "bash", "yml", "yaml", "toml", "rb",
     "properties", "gitignore", "gitattributes", "conf", "ini", "cfg", "env", "c", "h",
     "cpp", "hpp", "cs", "go", "rs", "swift", "dart", "php", "gradle", "sql", "bat",
