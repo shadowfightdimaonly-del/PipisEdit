@@ -58,7 +58,7 @@ object PipisHuiCrypto {
             .withIterations(3).withMemoryAsKB(32768).withParallelism(1).withSalt(salt).build()
         return ByteArray(KEY_SIZE).also { key ->
             Argon2BytesGenerator().apply { init(parameters) }.generateBytes(password, key)
-            password.fill(0)
+            password.fill('\u0000')
         }
     }
 }
