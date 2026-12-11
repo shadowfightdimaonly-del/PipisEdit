@@ -494,7 +494,7 @@ fun FileViewer(
         val saved = withContext(Dispatchers.IO) {
             try {
                 if (isHui) {
-                    val password = huiPassword ?: error("Пароль не задан")
+                    val password = huiPassword ?: throw IllegalStateException("Пароль не задан")
                     val temp = File(file.parentFile, file.name + ".tmp")
                     val backup = File(file.parentFile, file.name + ".bak")
                     PipisHuiCrypto.encryptToFile(editText.toByteArray(Charsets.UTF_8), temp, password)
