@@ -501,12 +501,12 @@ fun FileViewer(
                     if (backup.exists()) backup.delete()
                     if (!file.renameTo(backup)) {
                         temp.delete()
-                        error("Не удалось подготовить замену .hui")
+                        throw IllegalStateException("Не удалось подготовить замену .hui")
                     }
                     if (!temp.renameTo(file)) {
                         backup.renameTo(file)
                         temp.delete()
-                        error("Не удалось сохранить .hui")
+                        throw IllegalStateException("Не удалось сохранить .hui")
                     }
                     backup.delete()
                     true
