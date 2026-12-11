@@ -112,11 +112,11 @@ val AppColors = darkColorScheme(
     outline = Purple
 )
 
-val ARCHIVE_EXT = setOf("zip", "mcaddon", "mcpack", "mcworld", "mctemplate", "apk", "jar")
+val ARCHIVE_EXT = setOf("zip", "mcaddon", "mcpack", "mcworld", "mctemplate", "apk", "jar", "pipiscrypt")
 val IMAGE_EXT = setOf("png", "jpg", "jpeg", "webp", "gif", "bmp")
 
 val TEXT_EXT = setOf(
-    "txt", "md", "log", "csv", "json", "xml", "html", "htm", "css", "scss", "js", "ts",
+    "txt", "md", "hui", "log", "csv", "json", "xml", "html", "htm", "css", "scss", "js", "ts",
     "tsx", "jsx", "kt", "kts", "java", "py", "sh", "bash", "yml", "yaml", "toml", "rb",
     "properties", "gitignore", "gitattributes", "conf", "ini", "cfg", "env", "c", "h",
     "cpp", "hpp", "cs", "go", "rs", "swift", "dart", "php", "gradle", "sql", "bat",
@@ -609,7 +609,11 @@ fun FileBrowser() {
     } else if (img != null) {
         ImageViewer(file = img, onBack = { image = null })
     } else if (arc != null) {
-        ArchiveViewer(archive = arc, onBack = { archive = null })
+        if (arc.extension.equals("pipiscrypt", ignoreCase = true)) {
+            PipisCryptViewer(file = arc, onBack = { archive = null })
+        } else {
+            ArchiveViewer(archive = arc, onBack = { archive = null })
+        }
     } else {
         // Back: сначала выход из выделения, потом из поиска, потом наверх
         BackHandler(enabled = selectionMode) { exitSelection() }
@@ -886,6 +890,7 @@ fun FileBrowser() {
                                             searchOn = false
                                             query = ""
                                         }
+                                        ext == "pipiscrypt" -> archive = e.file
                                         ext in ARCHIVE_EXT -> openWithSystem(context, e.file)
                                         ext in IMAGE_EXT -> image = e.file
                                         ext in TEXT_EXT || ext.isEmpty() -> opened = e.file

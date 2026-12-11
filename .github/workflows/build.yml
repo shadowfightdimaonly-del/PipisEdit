@@ -2,7 +2,7 @@ name: Build APK
 
 on:
   push:
-    branches: [main]
+    branches: [main, feature/hui-support, feature/pipiscrypt-open]
   workflow_dispatch:
 
 jobs:
@@ -27,3 +27,5 @@ jobs:
         with:
           name: app-debug
           path: app/build/outputs/apk/debug/*.apk
+
+# Feature branch builds validate the Pipis Crypt .hui integration.
