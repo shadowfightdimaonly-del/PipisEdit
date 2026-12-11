@@ -609,7 +609,11 @@ fun FileBrowser() {
     } else if (img != null) {
         ImageViewer(file = img, onBack = { image = null })
     } else if (arc != null) {
-        ArchiveViewer(archive = arc, onBack = { archive = null })
+        if (arc.extension.equals("pipiscrypt", ignoreCase = true)) {
+            PipisCryptViewer(file = arc, onBack = { archive = null })
+        } else {
+            ArchiveViewer(archive = arc, onBack = { archive = null })
+        }
     } else {
         // Back: сначала выход из выделения, потом из поиска, потом наверх
         BackHandler(enabled = selectionMode) { exitSelection() }
