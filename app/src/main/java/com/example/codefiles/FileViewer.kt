@@ -26,11 +26,13 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -445,6 +447,7 @@ fun FileViewer(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val ext = remember(file) { file.extension.lowercase() }
+    val isHui = ext == "hui"
     val isJson = ext == "json" || ext == "mcmeta"
     var doc by remember(file) { mutableStateOf<Doc?>(null) }
     var error by remember(file) { mutableStateOf<String?>(null) }
@@ -453,11 +456,21 @@ fun FileViewer(
     var askDiscard by remember(file) { mutableStateOf(false) }
     var askSaveBad by remember(file) { mutableStateOf(false) }
     var jsonError by remember(file) { mutableStateOf<String?>(null) }
+    var huiPassword by remember(file) { mutableStateOf<String?>(null) }
+    var passwordInput by remember(file) { mutableStateOf("") }
+    var huiError by remember(file) { mutableStateOf<String?>(null) }
+    var decryptedTemp by remember(file) { mutableStateOf<File?>(null) }
+
+    DisposableEffect(file) {
+        onDispose { decryptedTemp?.let { runCatching { it.delete() } } }
+    }
 
     LaunchedEffect(file) {
-        val result = withContext(Dispatchers.IO) { loadDoc(file) }
-        doc = result.first
-        error = result.second
+        if (!isHui) {
+            val result = withContext(Dispatchers.IO) { loadDoc(file) }
+            doc = result.first
+            error = result.second
+        }
     }
 
     LaunchedEffect(file, doc, editing, editText) {
@@ -480,7 +493,26 @@ fun FileViewer(
     suspend fun save() {
         val saved = withContext(Dispatchers.IO) {
             try {
-                onSave?.invoke(editText) ?: run { file.writeText(editText); true }
+                if (isHui) {
+                    val password = huiPassword ?: error("Пароль не задан")
+                    val temp = File(file.parentFile, file.name + ".tmp")
+                    val backup = File(file.parentFile, file.name + ".bak")
+                    PipisHuiCrypto.encryptToFile(editText.toByteArray(Charsets.UTF_8), temp, password)
+                    if (backup.exists()) backup.delete()
+                    if (!file.renameTo(backup)) {
+                        temp.delete()
+                        error("Не удалось подготовить замену .hui")
+                    }
+                    if (!temp.renameTo(file)) {
+                        backup.renameTo(file)
+                        temp.delete()
+                        error("Не удалось сохранить .hui")
+                    }
+                    backup.delete()
+                    true
+                } else {
+                    onSave?.invoke(editText) ?: run { file.writeText(editText); true }
+                }
             } catch (e: Exception) { false }
         }
         if (saved) {
@@ -496,6 +528,56 @@ fun FileViewer(
     }
 
     BackHandler { requestBack() }
+
+    if (isHui && doc == null) {
+        AlertDialog(
+            onDismissRequest = onBack,
+            title = { Text("Открыть файл .hui") },
+            text = {
+                Column {
+                    Text("Введите пароль от Pipis Crypt.")
+                    OutlinedTextField(
+                        value = passwordInput,
+                        onValueChange = { passwordInput = it; huiError = null },
+                        singleLine = true,
+                        label = { Text("Пароль") }
+                    )
+                    huiError?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    enabled = passwordInput.isNotEmpty(),
+                    onClick = {
+                        val candidate = passwordInput
+                        passwordInput = ""
+                        scope.launch {
+                            try {
+                                val plain = withContext(Dispatchers.IO) {
+                                    PipisHuiCrypto.decryptFile(file, candidate)
+                                }
+                                val temp = withContext(Dispatchers.IO) {
+                                    File.createTempFile("pipis-hui-", ".txt", context.cacheDir).apply {
+                                        writeBytes(plain)
+                                    }
+                                }
+                                decryptedTemp?.delete()
+                                decryptedTemp = temp
+                                huiPassword = candidate
+                                val result = withContext(Dispatchers.IO) { loadDoc(temp) }
+                                doc = result.first
+                                error = result.second
+                                if (result.first == null) huiError = result.second
+                            } catch (e: Exception) {
+                                huiError = "Неверный пароль или файл повреждён."
+                            }
+                        }
+                    }
+                ) { Text("Открыть") }
+            },
+            dismissButton = { TextButton(onClick = onBack) { Text("Отмена") } }
+        )
+    }
 
     Scaffold(
         containerColor = Color.Black,
